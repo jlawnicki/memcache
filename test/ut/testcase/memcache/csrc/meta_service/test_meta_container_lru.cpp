@@ -49,6 +49,21 @@ TEST_F(TestMmcMetaContainerLRU, InsertAndGet)
     EXPECT_EQ(container->Get("key3", value), MMC_UNMATCHED_KEY);
 }
 
+// 使用临时键插入条目并触发哈希表重哈希后，淘汰候选键仍有效且保持插入顺序。
+TEST_F(TestMmcMetaContainerLRU, CandidateKeysSurviveMapGrowth)
+{
+    constexpr size_t keyCount = 256;
+    for (size_t i = 0; i < keyCount; ++i) {
+        ASSERT_EQ(container->Insert("long-cache-key-for-candidate-order-" + std::to_string(i), 0), MMC_OK);
+    }
+
+    const auto keys = container->GetEvictCandidateKeys(MEDIA_DRAM, keyCount);
+    ASSERT_EQ(keys.size(), keyCount);
+    for (size_t i = 0; i < keyCount; ++i) {
+        EXPECT_EQ(keys[i], "long-cache-key-for-candidate-order-" + std::to_string(i));
+    }
+}
+
 // 同名 key 重建后，旧对象的 KEEP_SSD 停泊不能作用到新对象上
 TEST_F(TestMmcMetaContainerLRU, InsertLruIfMatchSkipsReplacedObject)
 {
