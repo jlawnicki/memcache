@@ -422,12 +422,6 @@ private:
 
 using MmcMemObjMetaPtr = MmcRef<MmcMemObjMeta>;
 
-struct BackupReadLease {
-    std::string key;
-    MmcMemObjMetaPtr object;
-    uint32_t sequence{0};
-};
-
 inline uint8_t MmcMemObjMeta::Priority()
 {
     return priority_;

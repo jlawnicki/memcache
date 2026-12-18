@@ -53,6 +53,7 @@ constexpr char kHttpTcpUrlPrefix[] = "tcp://127.0.0.1:";
 constexpr char kHttpMetadataValue[] = "metadata-value-1";
 constexpr char kHttpHbmSegmentName[] = "rank-0-hbm";
 constexpr char kHttpDramSegmentName[] = "rank-0-dram";
+constexpr uint64_t kHttpSetupLeaseTtlMs = 10;
 constexpr uint64_t kHttpSegmentCapacityBytes = 65536;
 constexpr uint32_t kHttpRankId = 0;
 constexpr int kHttpStartRetryCount = 20;
@@ -188,6 +189,7 @@ void MmcMetaServiceHttpTest::StartService()
         metaServiceConfig_.logRotationFileCount = kHttpLogRotationFileCount;
         metaServiceConfig_.evictThresholdHigh = kHttpEvictThresholdHigh;
         metaServiceConfig_.evictThresholdLow = kHttpEvictThresholdLow;
+        metaServiceConfig_.leaseTtlMs = kHttpSetupLeaseTtlMs;
         metaServiceConfig_.haEnable = false;
         metaServiceConfig_.lruShardCount = MMC_DEFAULT_META_LRU_SHARD_COUNT;
         metaServiceConfig_.accTlsConfig.tlsEnable = false;
@@ -1227,6 +1229,7 @@ TEST_F(MmcMetaServiceHttpTest, MemoryEvictCountsDistinctEligibleDramKeys)
     const std::string dram = "dram", tiered = "tiered", pinned = "pinned", leased = "leased";
     for (const auto &key : {dram, tiered, pinned, leased})
         ASSERT_NO_FATAL_FAILURE(PrepareAllocatedKey(key, MEDIA_DRAM, keyBytes));
+    std::this_thread::sleep_for(std::chrono::milliseconds(kHttpSetupLeaseTtlMs));
     ASSERT_EQ(metaManager_->AddSsdBlob(tiered, {kHttpRankId, 0, keyBytes, MEDIA_SSD, READABLE, 0}), MMC_OK);
     std::vector<Result> results;
     ASSERT_EQ(metaManager_->SoftPinAdd({pinned}, results), MMC_OK);
@@ -1689,7 +1692,7 @@ TEST_F(MmcMetaServiceHttpTest, DrainRetriesOomBlobsInLruOrder)
     constexpr uint32_t dst = 1;
     constexpr uint32_t other = 2;
     constexpr uint16_t highWatermark = 100;
-    ASSERT_EQ(metaManager_->UpdateConfig(0, highWatermark, kHttpEvictThresholdLow), MMC_OK);
+    ASSERT_EQ(metaManager_->UpdateConfig(kHttpSetupLeaseTtlMs, highWatermark, kHttpEvictThresholdLow), MMC_OK);
     std::vector<std::pair<std::string, MmcMemBlobDesc>> blobMap;
     ASSERT_EQ(metaManager_->Mount({{dst, MEDIA_DRAM}, {dst, MEDIA_HBM}},
                                   {{0, kHttpSegmentCapacityBytes}, {0, kHttpSegmentCapacityBytes}}, blobMap, {}),
@@ -1712,6 +1715,7 @@ TEST_F(MmcMetaServiceHttpTest, DrainRetriesOomBlobsInLruOrder)
     ASSERT_NO_FATAL_FAILURE(writeDram("warm-target", dst));
     ASSERT_NO_FATAL_FAILURE(writeDram("warm-source", kHttpRankId, SIZE_32K / 2));
 
+    std::this_thread::sleep_for(std::chrono::milliseconds(kHttpSetupLeaseTtlMs));
     auto client = MmcMakeRef<MetaNetClient>(metaServiceConfig_.discoveryURL, "drainTarget");
     NetEngineOptions options;
     options.name = "drainTarget";
@@ -1754,7 +1758,7 @@ TEST_F(MmcMetaServiceHttpTest, DrainCountsMovedThenEvictedKey)
     constexpr uint16_t highWatermark = 100;
     constexpr uint64_t sizeA = SIZE_32K;
     constexpr uint64_t sizeB = SIZE_32K / 2;
-    ASSERT_EQ(metaManager_->UpdateConfig(0, highWatermark, kHttpEvictThresholdLow), MMC_OK);
+    ASSERT_EQ(metaManager_->UpdateConfig(kHttpSetupLeaseTtlMs, highWatermark, kHttpEvictThresholdLow), MMC_OK);
     std::vector<std::pair<std::string, MmcMemBlobDesc>> blobMap;
     ASSERT_EQ(metaManager_->Mount({{src, MEDIA_DRAM}, {dst, MEDIA_DRAM}}, {{0, kHttpSegmentCapacityBytes}, {0, sizeA}},
                                   blobMap, {}),
@@ -1766,6 +1770,7 @@ TEST_F(MmcMetaServiceHttpTest, DrainCountsMovedThenEvictedKey)
         ASSERT_EQ(metaManager_->Alloc(key, {bytes, 1, MEDIA_DRAM, {src}, ALLOC_FORCE_BY_RANK}, id, 0, desc), MMC_OK);
         ASSERT_EQ(metaManager_->UpdateState(key, {src, MEDIA_DRAM}, MMC_WRITE_OK, id), MMC_OK);
     }
+    std::this_thread::sleep_for(std::chrono::milliseconds(kHttpSetupLeaseTtlMs));
     auto client = MmcMakeRef<MetaNetClient>(metaServiceConfig_.discoveryURL, "drainTarget");
     NetEngineOptions options;
     options.name = "drainTarget";

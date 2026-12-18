@@ -292,7 +292,7 @@ Result MmcMetaManager::TryRewarmForGet(const std::string &key, uint64_t operateI
     TP_TRACE_END(TP_MMC_META_REWARM, rewarmRet);
     auto finishRet = lowerBlob->UpdateState(key, opRankId, opSeq, MMC_READ_FINISH);
     if (finishRet != MMC_OK) {
-        MMC_LOG_WARN("Failed to release SSD read lease after rewarm, key=" << key << ", ret=" << finishRet);
+        MMC_LOG_WARN("Failed to finish SSD read after rewarm, key=" << key << ", ret=" << finishRet);
     }
     MMC_LOG_DEBUG("Get: rewarm try for key " << key << ", src=" << srcMedia << ", dst=" << dstMedia
                                              << ", ret=" << rewarmRet);
@@ -814,7 +814,16 @@ void MmcMetaManager::FinalizeRolledBackBlobs(const std::string &key, const MmcMe
                                              std::vector<MmcMemBlobPtr> &blobs, std::unique_lock<std::mutex> &guard)
 {
     guard.unlock();
-    memObj->FinalizeBlobs(key, globalAllocator_, blobs, false);
+    // Wake pending readers without making the rewarm worker wait for a detached write lease.
+    const bool leased = std::any_of(blobs.begin(), blobs.end(), [](const MmcMemBlobPtr &blob) {
+        return blob->LeaseTimeoutTtlMs() > 0;
+    });
+    auto finalize = [this, key, memObj, blobs = std::move(blobs)]() mutable {
+        memObj->FinalizeBlobs(key, globalAllocator_, blobs, false);
+    };
+    if (!leased || removeThreadPool_ == nullptr || !removeThreadPool_->Enqueue(finalize).valid()) {
+        finalize();
+    }
     metaContainer_->EraseIfEmpty(key, [&memObj, &guard](const MmcMemObjMetaPtr &current) {
         if (current.Get() != memObj.Get()) {
             return false;
@@ -853,8 +862,7 @@ void MmcMetaManager::RollbackEntry(const std::string &key, const MmcMemObjMetaPt
     if (srcBlob != nullptr) {
         auto finishRet = srcBlob->UpdateState(key, opRankId, opSeq, MMC_READ_FINISH);
         if (finishRet != MMC_OK) {
-            MMC_LOG_WARN("Failed to release SSD read lease during rewarm rollback, key=" << key
-                                                                                         << ", ret=" << finishRet);
+            MMC_LOG_WARN("Failed to finish SSD read during rewarm rollback, key=" << key << ", ret=" << finishRet);
         }
     }
 
@@ -880,13 +888,13 @@ void MmcMetaManager::RollbackPendingRewarm(const std::string &key, const MmcMemO
     }
 }
 
-static void ReleaseRewarmReadLease(const MmcMemBlobPtr &srcBlob, const std::string &key, const RewarmCtx &ctx,
-                                   const char *context)
+static void FinishRewarmRead(const MmcMemBlobPtr &srcBlob, const std::string &key, const RewarmCtx &ctx,
+                             const char *context)
 {
     if (srcBlob != nullptr) {
         auto finishRet = srcBlob->UpdateState(key, ctx.opRankId, ctx.opSeq, MMC_READ_FINISH);
         if (finishRet != MMC_OK) {
-            MMC_LOG_WARN("Failed to release SSD read lease " << context << ", key=" << key << ", ret=" << finishRet);
+            MMC_LOG_WARN("Failed to finish SSD read " << context << ", key=" << key << ", ret=" << finishRet);
         }
     }
 }
@@ -919,12 +927,12 @@ Result MmcMetaManager::ApplyRewarm(const std::string &key, const MmcMemObjMetaPt
         auto rbFilter = MmcMakeRef<MmcBlobFilter>(dstBlob->GetDesc().rank_, ctx.dstMedia, NONE);
         auto blobs = memObj->DetachBlobs(rbFilter);
         FinalizeRolledBackBlobs(key, memObj, blobs, guard);
-        ReleaseRewarmReadLease(srcBlob, key, ctx, failure);
+        FinishRewarmRead(srcBlob, key, ctx, failure);
         memObj->NotifyReadable();
         guard.release();
         return ret;
     }
-    ReleaseRewarmReadLease(srcBlob, key, ctx, "after rewarm");
+    FinishRewarmRead(srcBlob, key, ctx, "after rewarm");
     // 保留源 SSD blob 作为冗余副本，若 DRAM 被淘汰则无需重复 CopyBlob
     objMeta.FillFromMeta(memObj, {dstBlob->GetDesc()});
 
@@ -2082,25 +2090,15 @@ Result MmcMetaManager::UpdateState(const std::string &key, const MmcLocation &lo
 bool MmcMetaManager::CheckActiveLease(const std::string &key, const MmcMemObjMetaPtr &meta,
                                       const MmcBlobFilterPtr &filter)
 {
-    // 契约：调用方必须已持有 meta->Mutex()，因此 GetBlobs 遍历是安全的
-    bool hasActiveLease = false;
-    uint32_t leaseUseCount = 0;
-    uint64_t leaseRemainTtlMs = 0;
-    const char *leaseType = "read";
+    // The caller holds the object mutex while inspecting blob deadlines.
     for (const auto &blob : meta->GetBlobs(filter)) {
-        if (blob != nullptr && blob->UseCount() > 0) {
-            hasActiveLease = true;
-            leaseUseCount = blob->UseCount();
-            leaseRemainTtlMs = blob->LeaseTimeoutTtlMs();
-            leaseType = (blob->State() == ALLOCATED) ? "write" : "read";
-            break;
+        const auto remainingMs = blob == nullptr ? 0 : blob->LeaseTimeoutTtlMs();
+        if (remainingMs > 0) {
+            MMC_LOG_WARN("Remove key=" << key << " with active lease, remainTtlMs=" << remainingMs);
+            return true;
         }
     }
-    if (hasActiveLease) {
-        MMC_LOG_WARN("Remove key=" << key << " with active " << leaseType << " lease, useCount=" << leaseUseCount
-                                   << ", remainTtlMs=" << leaseRemainTtlMs);
-    }
-    return hasActiveLease;
+    return false;
 }
 
 void MmcMetaManager::PushRemoveList(const std::string &key, const MmcMemObjMetaPtr &meta,
@@ -2213,7 +2211,7 @@ std::string MmcMetaManager::GetObjectSessionId(const std::string &key, const Mmc
 }
 
 Result MmcMetaManager::AcquireBackupReadLease(const std::string &key, const MmcMemBlobDesc &source,
-                                              BackupReadLease &lease)
+                                              std::string &sessionId)
 {
     if (source.mediaType_ != MEDIA_DRAM) {
         return MMC_INVALID_PARAM;
@@ -2227,37 +2225,13 @@ Result MmcMetaManager::AcquireBackupReadLease(const std::string &key, const MmcM
         if (blob->GetDesc() != source || blob->State() != READABLE) {
             continue;
         }
-        // Use an internal rank and the existing sequence generator to avoid sharing client lease IDs.
-        const uint32_t sequence = GetSequenceByOperateId(GenerateOperateId(K_BACKUP_LEASE_RANK_ID));
-        BackupReadLease acquiredLease{key, objMeta, sequence};
-        Result ret = blob->UpdateState(key, K_BACKUP_LEASE_RANK_ID, sequence, MMC_READ_START);
+        Result ret = blob->UpdateState(key, K_BACKUP_LEASE_RANK_ID, 0, MMC_READ_START);
         if (ret == MMC_OK) {
-            lease = std::move(acquiredLease);
+            sessionId = objMeta->SessionId();
         }
         return ret;
     }
     return MMC_UNMATCHED_STATE;
-}
-
-void MmcMetaManager::ReleaseBackupReadLease(const BackupReadLease &lease)
-{
-    if (lease.object == nullptr) {
-        return;
-    }
-    // Release through the original object even if the key was removed or recreated.
-    std::lock_guard<std::mutex> guard(lease.object->Mutex());
-    for (const auto &blob : lease.object->GetBlobs()) {
-        // Only release this operation's lease from a readable blob still owned by the object.
-        if (blob->Type() != MEDIA_DRAM || blob->State() != READABLE ||
-            !blob->HasLease(K_BACKUP_LEASE_RANK_ID, lease.sequence)) {
-            continue;
-        }
-        Result ret = blob->UpdateState(lease.key, K_BACKUP_LEASE_RANK_ID, lease.sequence, MMC_READ_FINISH);
-        if (ret != MMC_OK) {
-            MMC_LOG_WARN("Release backup read lease failed, key=" << lease.key << ", ret=" << ret);
-        }
-        return;
-    }
 }
 
 Result MmcMetaManager::AddSsdBlob(const std::string &key, const MmcMemBlobDesc &desc)
@@ -3845,7 +3819,7 @@ static bool GetDrainReleaseSize(const std::vector<MmcMemBlobPtr> &blobs, const M
         if (!blob->MatchFilter(filter)) {
             continue;
         }
-        if (blob->UseCount() > 0 && blob->LeaseTimeoutTtlMs() > 0) {
+        if (blob->LeaseTimeoutTtlMs() > 0) {
             return false;
         }
         releasedBytes += MmcBlobAllocator::AllocSizeAlignUp(std::max(blob->Size(), blob->AllocSize()));
@@ -4599,7 +4573,7 @@ static MmcMemBlobPtr FindEvictionSource(const MmcMemObjMeta &objMeta, MediaType 
     for (const auto &blob : objMeta.GetBlobs()) {
         if (blob == nullptr || blob->Type() != srcMediaType)
             continue;
-        if (blob->UseCount() > 0 && blob->LeaseTimeoutTtlMs() > 0)
+        if (blob->LeaseTimeoutTtlMs() > 0)
             return nullptr;
         if (IsPreferredEvictionSource(blob, source)) {
             source = blob;

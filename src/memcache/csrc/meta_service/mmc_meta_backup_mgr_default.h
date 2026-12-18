@@ -53,8 +53,7 @@ struct MMCMetaBackUpConfDefault : public MMCMetaBackUpConf {
     uint32_t asyncFlushIntervalMs = 0;
     uint32_t asyncFlushBatchLimit = 8;
     std::function<bool(uint32_t)> isSsdAvailableFunc_;
-    std::function<Result(const std::string &, const MmcMemBlobDesc &, BackupReadLease &)> acquireReadLease;
-    std::function<void(const BackupReadLease &)> releaseReadLease;
+    std::function<Result(const std::string &, const MmcMemBlobDesc &, std::string &)> acquireReadLease;
     std::function<std::string(const std::string &, const MmcMemBlobDesc &)> getSessionId;
     std::function<void(uint32_t, const std::vector<std::pair<std::string, MmcMemBlobDesc>> &)> onAsyncFlushComplete_;
 
@@ -99,7 +98,6 @@ public:
         isSsdAvailableFunc_ = defaultPtr->isSsdAvailableFunc_;
         onAsyncFlushComplete_ = defaultPtr->onAsyncFlushComplete_;
         acquireReadLease_ = defaultPtr->acquireReadLease;
-        releaseReadLease_ = defaultPtr->releaseReadLease;
         getSessionId_ = defaultPtr->getSessionId;
         // Backup RPCs can block for up to 60 seconds. Keep them off the latency-sensitive rewarm pool.
         backupPool_ = MmcMakeRef<MmcThreadPool>("backup_pool", META_BACKUP_POOL_BASE);
@@ -182,12 +180,10 @@ public:
     }
 
 private:
-    bool AcquireBackupSession(const MetaBackUpOperate &entry, std::string &sessionId,
-                              std::vector<BackupReadLease> &leases);
+    bool AcquireBackupSession(const MetaBackUpOperate &entry, std::string &sessionId);
 
     void TakePendingBackups(std::map<uint32_t, std::vector<MetaBackUpOperate>> &rankGroups);
-    void BuildBackupRequest(std::vector<MetaBackUpOperate> &entries, MetaReplicateRequest &request,
-                            std::vector<BackupReadLease> &leases);
+    void BuildBackupRequest(std::vector<MetaBackUpOperate> &entries, MetaReplicateRequest &request);
     void CollectFlushedBlob(uint32_t rank, const MetaReplicateRequest &request, size_t i, Result result,
                             std::vector<std::pair<std::string, MmcMemBlobDesc>> &flushedBlobs);
     void CompleteBackup(uint32_t rank, const MetaReplicateRequest &request, const Response &response);
@@ -210,8 +206,7 @@ private:
     uint32_t asyncFlushBatchLimit_ = 8;
     MmcThreadPoolPtr backupPool_;
     std::function<bool(uint32_t)> isSsdAvailableFunc_;
-    std::function<Result(const std::string &, const MmcMemBlobDesc &, BackupReadLease &)> acquireReadLease_;
-    std::function<void(const BackupReadLease &)> releaseReadLease_;
+    std::function<Result(const std::string &, const MmcMemBlobDesc &, std::string &)> acquireReadLease_;
     std::function<std::string(const std::string &, const MmcMemBlobDesc &)> getSessionId_;
     std::function<void(uint32_t, const std::vector<std::pair<std::string, MmcMemBlobDesc>> &)> onAsyncFlushComplete_;
 };

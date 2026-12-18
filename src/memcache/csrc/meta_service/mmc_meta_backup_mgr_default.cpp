@@ -168,17 +168,13 @@ void MMCMetaBackUpMgrDefault::CollectFlushedBlob(uint32_t rank, const MetaReplic
     }
 }
 
-bool MMCMetaBackUpMgrDefault::AcquireBackupSession(const MetaBackUpOperate &entry, std::string &sessionId,
-                                                   std::vector<BackupReadLease> &leases)
+bool MMCMetaBackUpMgrDefault::AcquireBackupSession(const MetaBackUpOperate &entry, std::string &sessionId)
 {
     if (entry.op_ == META_BACKUP_ADD && entry.desc_.mediaType_ == MEDIA_DRAM) {
-        BackupReadLease lease;
-        if (!acquireReadLease_ || !releaseReadLease_ || acquireReadLease_(entry.key_, entry.desc_, lease) != MMC_OK) {
+        if (!acquireReadLease_ || acquireReadLease_(entry.key_, entry.desc_, sessionId) != MMC_OK) {
             MMC_LOG_DEBUG("Skip backup without a DRAM read lease, key=" << entry.key_ << ", blob=" << entry.desc_);
             return false;
         }
-        sessionId = lease.object->SessionId();
-        leases.push_back(std::move(lease));
     }
     const bool metadataOnlyAdd =
         entry.op_ == META_BACKUP_ADD_REWARM || (entry.op_ == META_BACKUP_ADD && entry.desc_.mediaType_ != MEDIA_DRAM);
@@ -188,17 +184,15 @@ bool MMCMetaBackUpMgrDefault::AcquireBackupSession(const MetaBackUpOperate &entr
     return true;
 }
 
-void MMCMetaBackUpMgrDefault::BuildBackupRequest(std::vector<MetaBackUpOperate> &entries, MetaReplicateRequest &request,
-                                                 std::vector<BackupReadLease> &leases)
+void MMCMetaBackUpMgrDefault::BuildBackupRequest(std::vector<MetaBackUpOperate> &entries, MetaReplicateRequest &request)
 {
-    leases.reserve(entries.size());
     request.sessionIds_.reserve(entries.size());
     request.ops_.reserve(entries.size());
     request.keys_.reserve(entries.size());
     request.blobs_.reserve(entries.size());
     for (auto &e : entries) {
         std::string sessionId;
-        if (!AcquireBackupSession(e, sessionId, leases)) {
+        if (!AcquireBackupSession(e, sessionId)) {
             continue;
         }
         request.sessionIds_.push_back(std::move(sessionId));
@@ -220,8 +214,7 @@ void MMCMetaBackUpMgrDefault::SendBackupForRank(uint32_t rank, std::vector<MetaB
     } completion{this, rank};
 
     MetaReplicateRequest request;
-    std::vector<BackupReadLease> leases;
-    BuildBackupRequest(entries, request, leases);
+    BuildBackupRequest(entries, request);
 
     if (request.ops_.empty()) {
         return;
@@ -232,9 +225,6 @@ void MMCMetaBackUpMgrDefault::SendBackupForRank(uint32_t rank, std::vector<MetaB
     TP_TRACE_BEGIN(TP_MMC_META_ASYNC_FLUSH_RPC);
     Result ret = metaNetServer_->SyncCall(rank, request, response, ASYNC_FLUSH_RPC_TIMEOUT_SECOND);
     TP_TRACE_END(TP_MMC_META_ASYNC_FLUSH_RPC, ret);
-    for (const auto &lease : leases) {
-        releaseReadLease_(lease);
-    }
 
     if (ret != MMC_OK) {
         MMC_LOG_ERROR("mmc meta back up failed, bm rank " << rank << ", ret=" << ret

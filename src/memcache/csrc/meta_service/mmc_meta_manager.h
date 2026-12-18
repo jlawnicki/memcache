@@ -355,9 +355,7 @@ public:
         rewarmThreadPool_ = MmcMakeRef<MmcThreadPool>("rewarm_pool", REWARM_POOL_BASE);
         MMC_ASSERT_LOG_AND_RETURN(rewarmThreadPool_ != nullptr, "rewarmThreadPool_ is nullptr", MMC_MALLOC_FAILED);
         MMC_RETURN_ERROR(rewarmThreadPool_->Start(), "rewarm thread pool start failed");
-        // Dedicated pool for evicting keys that still have active read leases (useClient non-empty).
-        // FreeBlobs on such keys blocks in LeaseWait until lease timeout; isolating them avoids
-        // starving the metamgr_pool used by Alloc/Get/Update/RPC paths.
+        // Keep waits for read and write deadlines off the request and rewarm workers.
         removeThreadPool_ = MmcMakeRef<MmcThreadPool>("remove_pool", REMOVE_POOL_BASE);
         MMC_ASSERT_LOG_AND_RETURN(removeThreadPool_ != nullptr, "removeThreadPool_ is nullptr", MMC_MALLOC_FAILED);
         MMC_RETURN_ERROR(removeThreadPool_->Start(), "remove thread pool start failed");
@@ -863,9 +861,8 @@ public:
     Result RemoveSsdBlob(const std::string &key, uint32_t rank);
     Result AddSsdBlob(const std::string &key, const MmcMemBlobDesc &desc);
 
-    // On success, record the original object and lease ID for ReleaseBackupReadLease.
-    Result AcquireBackupReadLease(const std::string &key, const MmcMemBlobDesc &source, BackupReadLease &lease);
-    void ReleaseBackupReadLease(const BackupReadLease &lease);
+    // Grant a read deadline and capture the matching source's session under the object lock.
+    Result AcquireBackupReadLease(const std::string &key, const MmcMemBlobDesc &source, std::string &sessionId);
 
     bool IsSsdAvailable(uint32_t rank) const
     {

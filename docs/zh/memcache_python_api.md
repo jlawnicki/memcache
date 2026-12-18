@@ -658,7 +658,7 @@ Delete the data object for the specified key.
 
 - `key`: Data key to delete; must be nonempty and at most 256 bytes.
 - `flags`: Deletion flags; default `0`. Unknown bits return `MMC_INVALID_PARAM`:
-  - `0` (default): Remove the index entry immediately; release underlying memory and registered SSD replicas asynchronously in the background (wait for active leases to be released or expire).
+  - `0` (default): Remove the index entry immediately; release underlying memory and registered SSD replicas asynchronously in the background (wait for active leases to expire).
   - `1` (`MMC_REMOVE_FLAG_LAZY`): Lazy deletion. Keep the index entry and mark the key for priority eviction, ordered by its first lazy-deletion mark.
     - Access through `get`/`get_key_info`/`is_exist`/`batch_add_lease` restores recency and clears the mark.
     - Data demoted to a lower tier is treated normally. For SSD-only keys without `KEEP_SSD`, use default deletion.
@@ -693,7 +693,7 @@ Delete multiple keys in order. The server processes each key separately; the bat
 
 - `keys`: List of nonempty keys, each at most 256 bytes. An empty input returns `[]`.
 - `flags`: Deletion flags; default `0`, with the same meaning as `remove`. Unknown bits return `MMC_INVALID_PARAM` for each key on the server:
-  - `0`: Remove index entries immediately; release underlying memory and registered SSD replicas asynchronously (wait for active leases to be released or expire).
+  - `0`: Remove index entries immediately; release underlying memory and registered SSD replicas asynchronously (wait for active leases to expire).
   - `1` (`MMC_REMOVE_FLAG_LAZY`): Lazy deletion (priority eviction; access clears the mark; SSD-only keys use default deletion; see `remove`).
   - `MMC_REMOVE_FLAG_KEEP_SSD` (`2`) immediately releases memory and keeps SSD replicas. Without SSD it performs default deletion.
   - `MMC_REMOVE_FLAG_LAZY | MMC_REMOVE_FLAG_KEEP_SSD` (`3`) behaves like `MMC_REMOVE_FLAG_LAZY` for memory objects. `KEEP_SSD` affects only immediate removal such as SSD-only fallback, preserving normal eviction.
@@ -776,7 +776,7 @@ Clear all key-value metadata currently managed by MetaService and asynchronously
 **Notes**
 
 - **No `flags` support**: There are no lazy-deletion or SSD-retention options. Clear every key from the index, including keys marked for lazy deletion.
-- **Asynchronous release**: A return value of `0` only means the index and this process's GVA tracking have been cleared and background tasks submitted. Active leases must be released or expire.
+- **Asynchronous release**: A return value of `0` only means the index and this process's GVA tracking have been cleared and background tasks submitted. Reclamation waits for active leases to expire.
 - **SSD scope**: `aggregated` asynchronously attempts deletion only for registered SSD replicas (in-flight, unregistered flushes do not trigger deletion; failures only produce warnings); `separated` retains UBS IO data.
 - **Concurrency**: With `lruType=sharded_lru`, each shard is locked and cleared separately; a globally atomic snapshot is not guaranteed during concurrent writes.
 
@@ -976,7 +976,7 @@ Add read leases for multiple keys in batches, and record the read lease status r
 - Typical usage is to first obtain GVA through `batch_get_key_info(keys, flag=0)`, and then call `batch_add_lease(keys)`
   Establish read lease status for subsequent GVA-based read processes.
 - When the same process calls the same key repeatedly, the existing read lease in the current process will be reused and renewed on the meta side;
-  Call `batch_remove_lease` once after finishing reading to release it.
+  Call `batch_remove_lease` once after finishing reading to clear the local read state.
 
 ```python
 key_infos = store.batch_get_key_info(keys, flag=0)
@@ -1000,20 +1000,21 @@ ret = store.batch_remove_lease(keys)
 
 **Function**
 
-Remove the read leases of multiple keys in batches and clear the corresponding GVA read status in the current process.
+Clear local GVA read state for multiple keys and notify MetaService that the reads have completed.
+MetaService protects each blob from eviction until its lease deadline expires.
 
 **parameter**
 
-`keys`: The key list to remove the read lease, cannot be empty.
+`keys`: A nonempty list of keys whose reads have completed.
 
 **return value**
 
-- `int`: `0` indicates that the local read lease check has passed and the lease removal request sending process has been triggered.
+- `int`: `0` indicates that the local read lease check has passed and the client has initiated the read-completion notification.
 - Other values ​​indicate failure.
 
 **Instructions for use**
 
-After the caller completes the GVA-based read, it should call this interface to explicitly release the read lease established by `batch_add_lease`.
+Call this method once after completing the GVA-based read. The notification leaves the server-side deadline intact.
 
 ##### batch_alloc
 
@@ -1107,7 +1108,7 @@ results = store.batch_write_finish(keys, res)
 
 **Function**
 
-The writing of the visible notification MetaService given key has been completed.
+Notify MetaService of each write result. A successful write makes the blob readable immediately and preserves its lease deadline. The blob remains protected from eviction until that deadline.
 
 > [!NOTE] Description
 >
@@ -1118,7 +1119,7 @@ The writing of the visible notification MetaService given key has been completed
 **parameter**
 
 - `keys`: The completed key list has been written.
-- `res`: with `keys` This is a long story for every key written result.`0` Expression of success (reciprocal) `MMC_WRITE_OK`,blob flipped `READABLE`No, I'm not. `0` Expression of failure (reciprocal) `MMC_WRITE_FAIL`，MetaService The blob is to be removed.
+- `res`: One write result per key, in order. Use `0` for success and a nonzero value for failure.
 
 **return value**
 
@@ -1128,7 +1129,7 @@ The writing of the visible notification MetaService given key has been completed
 > [!NOTE] Typical GVA cross-process reading process:
 >
 > - Writing process: `batch_alloc` -> `batch_copy` / `batch_copy_layers` (writing data) -> `batch_write_finish` explicitly notifies the writing completion, and the blob is converted to READABLE.
-> - Read process: `batch_get_key_info(...)` acquires GVA -> `batch_add_lease(...)` adds read lease and prepares GVA read status -> `batch_copy` / `batch_copy_layers` (read) -> `batch_remove_lease(...)` explicitly releases read lease.
+> - Read process: `batch_get_key_info(...)` acquires GVA -> `batch_add_lease(...)` adds read lease and prepares GVA read status -> `batch_copy` / `batch_copy_layers` (read) -> `batch_remove_lease(...)` clears local read state.
 
 ##### register_buffer
 

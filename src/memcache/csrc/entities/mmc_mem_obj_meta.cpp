@@ -124,7 +124,7 @@ void MmcMemObjMeta::FinalizeBlobs(const std::string &key, MmcGlobalAllocatorPtr 
         }
         // Wait for any outstanding leases before reclaiming the blob.
         if (blobs[i]->State() == REMOVING) {
-            (void)blobs[i]->IsLeaseExpired();
+            blobs[i]->WaitForLeaseExpiry();
         } else {
             TP_TRACE_BEGIN(TP_MMC_META_FREE_BLOB_UPDATE_STATE);
             ret = blobs[i]->UpdateState(key, 0, 0, MMC_REMOVE_START);

@@ -147,17 +147,14 @@ Result MmcMetaService::StartBackupManager()
     MMC_ASSERT_LOG_AND_RETURN(backupConf.Get() != nullptr, "backupConf.Get() is nullptr", MMC_MALLOC_FAILED);
     MMC_ASSERT_LOG_AND_RETURN(metaBackUpMgrPtr_ != nullptr, "metaBackUpMgrPtr_ is nullptr", MMC_MALLOC_FAILED);
     backupConf->acquireReadLease = [this](const std::string &key, const MmcMemBlobDesc &source,
-                                          BackupReadLease &lease) {
-        return metaMgrProxy_->GetMetaManager()->AcquireBackupReadLease(key, source, lease);
+                                          std::string &sessionId) {
+        return metaMgrProxy_->GetMetaManager()->AcquireBackupReadLease(key, source, sessionId);
     };
     backupConf->getSessionId = [this](const std::string &key, const MmcMemBlobDesc &source) {
         return metaMgrProxy_->GetMetaManager()->GetObjectSessionId(key, source);
     };
     metaMgrProxy_->GetMetaManager()->SetStorageAllocationPreparer(
         [this](std::vector<AllocOptions> &options) { PrepareBatchAllocationOptions(options, UINT32_MAX); });
-    backupConf->releaseReadLease = [this](const BackupReadLease &lease) {
-        metaMgrProxy_->GetMetaManager()->ReleaseBackupReadLease(lease);
-    };
     // Start the backup channel by default for async flush and restoration.
     MMC_LOG_TRACE("Meta backup channel starting, ha=" << options_.haEnable
                                                       << ", async_flush_interval=" << options_.asyncFlushIntervalMs);

@@ -299,7 +299,7 @@ int32_t mmcc_remove(const char *key, uint32_t flags);
 
 - `key`: Data key; must be nonempty and at most 256 bytes.
 - `flags`: Deletion flags; default `0`. Unknown bits return `MMC_INVALID_PARAM`:
-  - `0` (default): Remove the index entry immediately; release underlying memory and registered SSD replicas asynchronously in the background (wait for active leases to be released or expire).
+  - `0` (default): Remove the index entry immediately; release underlying memory and registered SSD replicas asynchronously in the background (wait for active leases to expire).
   - `MMC_REMOVE_FLAG_LAZY` (`1`): Lazy deletion. Mark for priority eviction in first-marked order; access before eviction clears the mark.
     - Data demoted to a lower tier is treated normally. For SSD-only keys without `KEEP_SSD`, use default deletion.
     - With `lruType=sharded_lru`, ordering is guaranteed only within each shard; there is no global FIFO guarantee across shards or candidate-list paths.
@@ -393,7 +393,8 @@ int32_t mmcc_batch_remove_lease(const char **keys, uint32_t keys_count);
 
 **功能**
 
-批量移除多个 key 的读租约，并清理当前进程中对应的 GVA 读取状态。
+批量清理当前进程中多个 key 的 GVA 读取状态，并向 MetaService 发送读取完成通知。
+读取完成通知不改变服务端的租约截止时间，数据块在租约到期前仍受淘汰保护。
 
 **参数**
 
@@ -402,7 +403,7 @@ int32_t mmcc_batch_remove_lease(const char **keys, uint32_t keys_count);
 
 **返回值**
 
-- `0`：本地读租约检查通过并已触发移除租约请求发送流程。
+- `0`：本地读租约检查通过，客户端已发起读取完成通知。
 - 其他：失败。
 
 #### mmcc_batch_malloc
@@ -468,7 +469,7 @@ int32_t mmcc_batch_write_finish(const char **keys, uint32_t keys_count,
 
 **功能**
 
-The writing of the visible notification MetaService given key has been completed.
+向 MetaService 通知每个 key 的写入结果。写入成功后，数据块立即可读，但在租约截止时间前仍受淘汰保护。
 
 > [!NOTE] 说明
 >
@@ -480,7 +481,7 @@ The writing of the visible notification MetaService given key has been completed
 
 - `keys`: A list of completed keys with each key length < = 256 bytes.
 - `keys_count`：键的数量。
-- `writeResults`: with `keys` Each key of the same length writes the result.`0` Expression of success (reciprocal) `MMC_WRITE_OK`,blob flipped `READABLE`No, I'm not. `0` Expression of failure (reciprocal) `MMC_WRITE_FAIL`，MetaService The blob is to be removed.
+- `writeResults`：与 `keys` 等长的写入结果数组。返回值 `0` 表示写入成功，非零值表示写入失败。
 - `outResults`: An output array of the same length as `keys`, each element being the actual update of the key by MetaService.
 
 **返回值**
@@ -504,7 +505,7 @@ Delete multiple keys in order. The server processes each key separately; the bat
 - `keys_count`: Number of keys; must be greater than `0`.
 - `remove_results`: Non-NULL output array recording each result (`0` for success, a negative error code for failure).
 - `flags`: Deletion flags; default `0`, with the same meaning as `mmcc_remove`. Unknown bits return `MMC_INVALID_PARAM` for each key on the server:
-  - `0`: Remove index entries immediately; release underlying memory and registered SSD replicas asynchronously (wait for active leases to be released or expire).
+  - `0`: Remove index entries immediately; release underlying memory and registered SSD replicas asynchronously (wait for active leases to expire).
   - `MMC_REMOVE_FLAG_LAZY` (`1`): Lazy deletion (priority eviction; access clears the mark; SSD-only keys use default deletion; see `mmcc_remove`).
   - `MMC_REMOVE_FLAG_KEEP_SSD` (`2`) immediately releases memory and keeps SSD replicas. Without SSD it performs default deletion.
   - `MMC_REMOVE_FLAG_LAZY | MMC_REMOVE_FLAG_KEEP_SSD` (`3`) behaves like `MMC_REMOVE_FLAG_LAZY` for memory objects. `KEEP_SSD` affects only immediate removal such as SSD-only fallback, preserving normal eviction.

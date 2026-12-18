@@ -1046,7 +1046,7 @@ curl "http://127.0.0.1:8000/query_key?key=key_a"
 | `blobs[].medium` | The media type string where the blob is located | `MmcMemBlobDesc::mediaType_` |
 | `blobs[].gva` | Global virtual address of the blob | `MmcMemBlobDesc::gva_` |
 | `blobs[].state` | The status of the blob on the meta side | `MmcMemBlobDesc::state_` |
-| `blobs[].leaseTimeoutTtlMs` | Remaining read lease TTL, in milliseconds | `MmcMemBlobDesc::leaseTimeoutTtlMs_` |
+| `blobs[].leaseTimeoutTtlMs` | Time remaining until the latest read or write lease deadline, in milliseconds | `MmcMemBlobDesc::leaseTimeoutTtlMs_` |
 
 ### Error example
 
@@ -1138,7 +1138,7 @@ curl "http://127.0.0.1:8000/batch_query_keys?keys=key_a,key_b"
 | `data[].blobs[].medium` | The media type string where the blob is located | is consistent with `/query_key` |
 | `data[].blobs[].gva` | The global virtual address of the blob | is consistent with `/query_key` |
 | `data[].blobs[].state` | The status of the blob on the meta side | is consistent with `/query_key` |
-| `data[].blobs[].leaseTimeoutTtlMs` | Remaining read lease TTL, in milliseconds | is consistent with `/query_key` |
+| `data[].blobs[].leaseTimeoutTtlMs` | Time remaining until the latest read or write lease deadline, in milliseconds | is consistent with `/query_key` |
 
 ### Error example
 
@@ -1166,7 +1166,7 @@ curl "http://127.0.0.1:8000/batch_query_keys?keys=key_a,key_b"
 
 Delete metadata for the specified business KV Cache key in MetaService, and release or demote associated data according to `flags`.
 
-- **Asynchronous release**: Default deletion synchronously removes the index entry; underlying memory and registered SSD replicas are released asynchronously (wait for active leases to be released or expire).
+- **Asynchronous release**: Default deletion synchronously removes the index entry; underlying memory and registered SSD replicas are released asynchronously (wait for active leases to expire).
 - **SSD scope**: `aggregated` asynchronously attempts deletion only for registered SSD replicas (in-flight, unregistered flushes do not trigger deletion; failures only produce warnings); `separated` retains UBS IO data.
 - **Client caches**: REST deletion does not notify clients to clear their process-local GVA tracking caches.
 
@@ -1235,7 +1235,7 @@ curl -X DELETE "http://127.0.0.1:8000/key?key=demo_key&flags=2"
 Clear all business KV Cache key metadata currently managed by MetaService and asynchronously release associated data.
 
 - **No `flags` support**: There are no lazy-deletion or SSD-retention options. Clear every key from the index, including keys marked for lazy deletion.
-- **Asynchronous release**: `success: true` only means the index has been cleared and background tasks submitted. Active leases must be released or expire.
+- **Asynchronous release**: `success: true` only means the index has been cleared and background tasks submitted. Reclamation waits for active leases to expire.
 - **SSD scope**: `aggregated` asynchronously attempts deletion only for registered SSD replicas (in-flight, unregistered flushes do not trigger deletion; failures only produce warnings); `separated` retains UBS IO data.
 - **Concurrency and caches**: With `lruType=sharded_lru`, each shard is locked and cleared separately (the operation is not globally atomic). Clients are not notified to clear their local GVA tracking caches.
 
